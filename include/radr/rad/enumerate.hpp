@@ -12,67 +12,112 @@
 #pragma once
 
 #include "../version.hpp"
-#include "radr/class/zip_container.hpp"
 
 #if !RADR_FEATURE_ZIP
 #    pragma GCC warning "This header requires C++23."
 #else
 
+#    include <iterator>
 #    include <ranges>
+#    include <tuple>
+#    include <type_traits>
+#    include <utility>
 
+#    include "../class/borrowing_rad.hpp"
 #    include "../concepts.hpp"
 #    include "../detail/detail.hpp"
+#    include "../detail/generic_iterator.hpp"
 #    include "../detail/pipe.hpp"
 #    include "../factory/iota.hpp"
 #    include "../factory/zip.hpp"
+#    include "../range_access.hpp"
 
 namespace radr::detail
 {
 
-template <typename UIt, typename USen>
-class enumerate_sentinel
+//!\brief Iterator of radr::enumerate: the underlying iterator and the index of the element.
+template <std::forward_iterator UIt>
+class enumerate_iterator : public generic_iterator_base<enumerate_iterator<UIt>, UIt>
 {
-    [[no_unique_address]] USen end{};
+    using base_t = generic_iterator_base<enumerate_iterator, UIt>;
+    friend base_t;
+
+    template <std::forward_iterator UIt2>
+    friend class enumerate_iterator;
 
 public:
-    enumerate_sentinel() = default;
+    using value_type = std::tuple<std::iter_difference_t<UIt>, std::iter_value_t<UIt>>;
+    using typename base_t::difference_type;
 
-    constexpr explicit enumerate_sentinel(USen usen) : end{std::move(usen)} {}
+private:
+    difference_type pos = 0;
 
-    template <typename UIt2, typename USen2>
-    constexpr enumerate_sentinel(enumerate_sentinel<UIt2, USen2> other)
-        requires((!std::same_as<USen2, USen>) && std::convertible_to<USen2, USen>)
-      : end{std::move(other.end)}
+public:
+    enumerate_iterator() = default;
+
+    constexpr enumerate_iterator(UIt u, difference_type p) : base_t{std::move(u)}, pos{p} {}
+
+    template <different_from<UIt> UIt2>
+        requires std::convertible_to<UIt2, UIt>
+    constexpr enumerate_iterator(enumerate_iterator<UIt2> i) : base_t{std::move(i).base()}, pos{i.pos}
     {}
 
-    template <typename Deref, typename IotaIt>
-    friend constexpr bool operator==(zip_iterator<zip_iterator_kind::enumerate, Deref, IotaIt, UIt> const & lhs,
-                                     enumerate_sentinel const &                                             rhs)
+    /*!\brief The index; comparing it is cheaper than comparing the underlying iterator.
+     * \private
+     * \details Public, because GCC<=12 does not grant a befriended class's friendship to functions defined inside
+     * that class.
+     * \todo make private once GCC 12 is dropped.
+     */
+    constexpr difference_type compare_key() const noexcept { return pos; }
+
+    constexpr auto operator*() const
     {
-        return std::get<1>(lhs.base_storage()) == rhs.end;
+        return std::tuple<difference_type, std::iter_reference_t<UIt>>(pos, *this->base());
     }
 
-    template <typename Deref, typename IotaIt>
-    friend constexpr std::iter_difference_t<UIt> operator-(
-      zip_iterator<zip_iterator_kind::enumerate, Deref, IotaIt, UIt> const & lhs,
-      enumerate_sentinel const &                                             rhs)
-        requires std::sized_sentinel_for<USen, UIt>
+    //!\brief Preserves the codegen of uit[n].
+    constexpr auto operator[](difference_type n) const
+        requires std::random_access_iterator<UIt>
     {
-        return std::get<1>(lhs.base_storage()) - rhs.end;
+        return std::tuple<difference_type, std::iter_reference_t<UIt>>(pos + n, this->base()[n]);
     }
 
-    template <typename Deref, typename IotaIt>
-    friend constexpr std::iter_difference_t<UIt> operator-(
-      enumerate_sentinel const &                                             lhs,
-      zip_iterator<zip_iterator_kind::enumerate, Deref, IotaIt, UIt> const & rhs)
-        requires std::sized_sentinel_for<USen, UIt>
+    using base_t::operator++;
+    using base_t::operator--;
+
+    constexpr enumerate_iterator & operator++()
     {
-        return -(rhs - lhs);
+        ++pos;
+        return base_t::operator++();
     }
 
-    constexpr USen const & base() const & { return end; }
+    constexpr enumerate_iterator & operator--()
+        requires std::bidirectional_iterator<UIt>
+    {
+        --pos;
+        return base_t::operator--();
+    }
 
-    constexpr USen && base() && { return std::move(end); }
+    constexpr enumerate_iterator & operator+=(difference_type n)
+        requires std::random_access_iterator<UIt>
+    {
+        pos += n;
+        return base_t::operator+=(n);
+    }
+
+    constexpr enumerate_iterator & operator-=(difference_type n)
+        requires std::random_access_iterator<UIt>
+    {
+        pos -= n;
+        return base_t::operator-=(n);
+    }
+
+    friend constexpr auto iter_move(enumerate_iterator const & i) noexcept(
+      noexcept(std::ranges::iter_move(i.base())) &&
+      std::is_nothrow_move_constructible_v<std::iter_rvalue_reference_t<UIt>>)
+    {
+        return std::tuple<difference_type, std::iter_rvalue_reference_t<UIt>>(i.pos, std::ranges::iter_move(i.base()));
+    }
 };
 
 inline constexpr auto enumerate_borrow = []<std::ranges::borrowed_range URange>(URange && urange)
@@ -80,52 +125,44 @@ inline constexpr auto enumerate_borrow = []<std::ranges::borrowed_range URange>(
 {
     using diff_t = std::ranges::range_difference_t<URange>;
 
-    auto [iota_range, s] = [](auto & _urange)
-    {
-        if constexpr (std::ranges::sized_range<URange>)
-        {
-            auto s  = std::ranges::size(_urange);
-            auto io = radr::iota(diff_t{0}, static_cast<diff_t>(s));
-            return std::make_tuple(std::move(io), s);
-        }
-        else
-        {
-            auto io = radr::iota(diff_t{0});
-            return std::make_tuple(std::move(io), not_size{});
-        }
-    }(urange);
+    auto const s = size_or_not(urange);
 
-    auto beg  = make_zip_it<zip_iterator_kind::enumerate>(radr::begin(iota_range), radr::begin(urange));
-    auto cbeg = make_zip_it<zip_iterator_kind::enumerate>(radr::cbegin(iota_range), radr::cbegin(urange));
+    auto beg  = enumerate_iterator<iterator_t<URange>>{radr::begin(urange), 0};
+    auto cbeg = enumerate_iterator<const_iterator_t<URange>>{radr::cbegin(urange), 0};
 
     /* infinite */
     if constexpr (infinite_mp_range<URange>)
     {
         return borrowing_rad{beg, std::unreachable_sentinel, cbeg, std::unreachable_sentinel};
     }
-    /*  RA+sized */
+    /* RA+sized */
     else if constexpr (std::ranges::random_access_range<URange> && std::ranges::sized_range<URange>)
     {
-        auto end  = beg + s;
-        auto cend = cbeg + s;
+        auto end  = beg + static_cast<diff_t>(s);
+        auto cend = cbeg + static_cast<diff_t>(s);
 
         return borrowing_rad{beg, end, cbeg, cend, s};
     }
-    /* common */
+    /* common; the index of the end is only known if sized */
     else if constexpr (common_range<URange> && std::ranges::sized_range<URange>)
     {
-        auto end  = make_zip_it<zip_iterator_kind::enumerate>(radr::end(iota_range), radr::end(urange));
-        auto cend = make_zip_it<zip_iterator_kind::enumerate>(radr::cend(iota_range), radr::cend(urange));
+        auto end  = enumerate_iterator<iterator_t<URange>>{radr::end(urange), static_cast<diff_t>(s)};
+        auto cend = enumerate_iterator<const_iterator_t<URange>>{radr::cend(urange), static_cast<diff_t>(s)};
 
         return borrowing_rad{beg, end, cbeg, cend, s};
     }
-    /* all other cases */
+    /* all other cases; std::default_sentinel_t is preserved */
     else
     {
-        auto end  = enumerate_sentinel<iterator_t<URange>, sentinel_t<URange>>{radr::end(urange)};
-        auto cend = enumerate_sentinel<const_iterator_t<URange>, const_sentinel_t<URange>>{radr::cend(urange)};
+        constexpr auto make_sen = []<typename USen>(USen usen)
+        {
+            if constexpr (std::same_as<USen, std::default_sentinel_t>)
+                return usen;
+            else
+                return generic_sentinel<USen>{std::move(usen)};
+        };
 
-        return borrowing_rad{beg, end, cbeg, cend, s};
+        return borrowing_rad{beg, make_sen(radr::end(urange)), cbeg, make_sen(radr::cend(urange)), s};
     }
 };
 

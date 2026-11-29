@@ -37,6 +37,14 @@ namespace radr::detail
  * may add hidden-friend `iter_move`/`iter_swap` (default: the fallbacks of std::ranges). A hidden friend with the same
  * signature in both classes would be a redefinition; hence the base declares neither.
  *
+ * The derived iterator may also
+ *   * hide `compare_key()`, the key for comparisons between two iterators (default: `base()`); it needs to support
+ *     the same comparisons as `UIt`. If keys can be subtracted (and std::disable_sized_sentinel_for is not set for
+ *     them), their difference must be the distance of the iterators; it then provides the difference of two
+ *     iterators, even if `UIt` does not model std::sized_sentinel_for itself.
+ *   * override the prefix `operator++`/`operator--` and `operator+=`/`operator-=` to advance additional state; the
+ *     postfix operators then need to be re-introduced via `using`.
+ *
  * A derived iterator that provides `fold(fn2)` is folded into by radr::transform (see transform.hpp).
  */
 template <typename D, std::forward_iterator UIt>
@@ -58,6 +66,14 @@ class generic_iterator_base
         return it;
     }
 
+    //!\brief Whether the keys of two iterators can be subtracted; for the default key, like std::sized_sentinel_for.
+    template <typename D2 = D, typename K = std::remove_cvref_t<decltype(std::declval<D2 const &>().compare_key())>>
+    static constexpr bool is_subtractable = !std::disable_sized_sentinel_for<K, K> && requires(K const & k) {
+        {
+            k - k
+        } -> std::convertible_to<std::iter_difference_t<UIt>>;
+    };
+
 protected:
     generic_iterator_base() = default;
 
@@ -70,6 +86,14 @@ public:
 
     constexpr UIt const & base() const & noexcept { return uit; }
     constexpr UIt         base() && { return std::move(uit); }
+
+    /*!\brief The key for comparisons between two iterators.
+     * \private
+     * \details Public, because GCC<=12 does not grant a befriended class's friendship to functions defined inside
+     * that class.
+     * \todo make private once GCC 12 is dropped.
+     */
+    constexpr UIt const & compare_key() const noexcept { return uit; }
 
     constexpr decltype(auto) operator[](difference_type n) const
         requires std::random_access_iterator<UIt>
@@ -86,7 +110,7 @@ public:
     constexpr D operator++(int)
     {
         D tmp = derived();
-        ++*this;
+        ++derived();
         return tmp;
     }
 
@@ -101,7 +125,7 @@ public:
         requires std::bidirectional_iterator<UIt>
     {
         D tmp = derived();
-        --*this;
+        --derived();
         return tmp;
     }
 
@@ -119,36 +143,36 @@ public:
         return derived();
     }
 
-    friend constexpr bool operator==(D const & x, D const & y) { return x.base() == y.base(); }
+    friend constexpr bool operator==(D const & x, D const & y) { return x.compare_key() == y.compare_key(); }
 
     friend constexpr bool operator<(D const & x, D const & y)
         requires std::random_access_iterator<UIt>
     {
-        return x.base() < y.base();
+        return x.compare_key() < y.compare_key();
     }
 
     friend constexpr bool operator>(D const & x, D const & y)
         requires std::random_access_iterator<UIt>
     {
-        return x.base() > y.base();
+        return x.compare_key() > y.compare_key();
     }
 
     friend constexpr bool operator<=(D const & x, D const & y)
         requires std::random_access_iterator<UIt>
     {
-        return x.base() <= y.base();
+        return x.compare_key() <= y.compare_key();
     }
 
     friend constexpr bool operator>=(D const & x, D const & y)
         requires std::random_access_iterator<UIt>
     {
-        return x.base() >= y.base();
+        return x.compare_key() >= y.compare_key();
     }
 
     friend constexpr auto operator<=>(D const & x, D const & y)
         requires std::random_access_iterator<UIt> && std::three_way_comparable<UIt>
     {
-        return x.base() <=> y.base();
+        return x.compare_key() <=> y.compare_key();
     }
 
     friend constexpr D operator+(D i, difference_type n)
@@ -170,9 +194,9 @@ public:
     }
 
     friend constexpr difference_type operator-(D const & x, D const & y)
-        requires std::sized_sentinel_for<UIt, UIt>
+        requires is_subtractable<>
     {
-        return x.base() - y.base();
+        return x.compare_key() - y.compare_key();
     }
 
     /* std::default_sentinel_t is preserved as sentinel (instead of being wrapped in generic_sentinel) */

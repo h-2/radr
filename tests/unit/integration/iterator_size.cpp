@@ -26,6 +26,7 @@
 
 #if RADR_FEATURE_ZIP
 #    include <radr/rad/adjacent.hpp>
+#    include <radr/rad/enumerate.hpp>
 #endif
 
 TEST(iterator_size, transform)
@@ -858,6 +859,80 @@ TEST(iterator_size, adjacent_bidi)
 
         EXPECT_EQ(sizeof(v2.end()), 16);
         EXPECT_EQ(sizeof(v4.end()), 32);
+    }
+}
+
+/* radr::enumerate stores the underlying iterator and the index, like std::views::enumerate.
+ * The difference of two iterators is computed from the indexes, so no size needs to be stored. */
+
+TEST(iterator_size, enumerate_contig)
+{
+    std::vector<int> vec{};
+
+#    ifdef __cpp_lib_ranges_enumerate
+    {
+        auto v = vec | std::views::enumerate;
+
+        EXPECT_EQ(sizeof(v), 8);
+        EXPECT_EQ(sizeof(v.begin()), 16);
+        EXPECT_EQ(sizeof(v.end()), 16);
+    }
+#    endif
+
+    {
+        auto v = std::ref(vec) | radr::enumerate;
+
+        EXPECT_EQ(sizeof(v), 32);
+        EXPECT_EQ(sizeof(v.begin()), 16);
+        EXPECT_EQ(sizeof(v.end()), 16);
+    }
+}
+
+TEST(iterator_size, enumerate_bidi)
+{
+    std::list<int> l{};
+
+#    ifdef __cpp_lib_ranges_enumerate
+    {
+        auto v = l | std::views::enumerate;
+
+        EXPECT_EQ(sizeof(v), 8);
+        EXPECT_EQ(sizeof(v.begin()), 16);
+        EXPECT_EQ(sizeof(v.end()), 16);
+    }
+#    endif
+
+    {
+        // common because sized; end is an iterator
+        auto v = std::ref(l) | radr::enumerate;
+
+        EXPECT_EQ(sizeof(v), 32);
+        EXPECT_EQ(sizeof(v.begin()), 16);
+        EXPECT_EQ(sizeof(v.end()), 16);
+    }
+}
+
+TEST(iterator_size, enumerate_fwd)
+{
+    std::forward_list<int> fl{};
+
+#    ifdef __cpp_lib_ranges_enumerate
+    {
+        auto v = fl | std::views::enumerate;
+
+        EXPECT_EQ(sizeof(v), 8);
+        EXPECT_EQ(sizeof(v.begin()), 16);
+        EXPECT_EQ(sizeof(v.end()), 8);
+    }
+#    endif
+
+    {
+        // not sized → not common; end is a sentinel
+        auto v = std::ref(fl) | radr::enumerate;
+
+        EXPECT_EQ(sizeof(v), 24);
+        EXPECT_EQ(sizeof(v.begin()), 16);
+        EXPECT_EQ(sizeof(v.end()), 8);
     }
 }
 

@@ -19,12 +19,17 @@ TEST(dummy, skipped_because_no_cpp23)
 #    include <tuple>
 #    include <vector>
 
+#    include <radr/test/adaptor_template.hpp>
 #    include <radr/test/aux_ranges.hpp>
 #    include <radr/test/gtest_helpers.hpp>
 
+#    include <radr/factory/counted.hpp>
 #    include <radr/rad/elements.hpp>
 #    include <radr/rad/enumerate.hpp>
 #    include <radr/rad/to_single_pass.hpp>
+
+// avoid visual clutter
+using radr::test::range_cat;
 
 // --------------------------------------------------------------------------
 // test data
@@ -99,7 +104,7 @@ TEST(enumerate_sp, from_multipass_via_to_single_pass)
 
 // --------------------------------------------------------------------------
 // multi-pass: sized + common (e.g. vector, deque, string_view)
-// -> special case: bounded iota, common zip_iterator endpoint
+// -> end is beg + size
 // --------------------------------------------------------------------------
 
 TEST(enumerate_mp, vector_rvalue_sized_common)
@@ -130,7 +135,7 @@ TEST(enumerate_mp, vector_lvalue_value_and_reference_types)
 {
     auto ra = std::ref(strs) | radr::enumerate;
 
-    // mutable: index is ptrdiff_t (by value from iota), value is lvalue ref
+    // mutable: index is ptrdiff_t (by value), value is lvalue ref
     EXPECT_SAME_TYPE(std::ranges::range_reference_t<decltype(ra)>, (std::tuple<ptrdiff_t, std::string &>));
     EXPECT_SAME_TYPE(std::ranges::range_value_t<decltype(ra)>, (std::tuple<ptrdiff_t, std::string>));
 
@@ -171,8 +176,8 @@ TEST(enumerate_mp, string_view_sized_common)
 }
 
 // --------------------------------------------------------------------------
-// multi-pass: sized + !common (e.g. list — bidi+sized, but bidi zip is not common)
-// -> zip_with_borrow with bounded iota, zip_sentinel endpoint, has size
+// multi-pass: sized + common, not RA (e.g. list)
+// -> end is an iterator whose index is the size
 // --------------------------------------------------------------------------
 
 TEST(enumerate_mp, list_lvalue_sized_not_common)
@@ -185,14 +190,13 @@ TEST(enumerate_mp, list_lvalue_sized_not_common)
     EXPECT_TRUE((std::ranges::bidirectional_range<decltype(ra)>));
     EXPECT_FALSE((std::ranges::random_access_range<decltype(ra)>));
     EXPECT_TRUE((std::ranges::sized_range<decltype(ra)>));
-    // bidi zip loses common_range (zip_sentinel has different type than zip_iterator)
-    // but enumerate preserves it
+    // the index of the end is known, because the range is sized
     EXPECT_TRUE((std::ranges::common_range<decltype(ra)>));
 }
 
 // --------------------------------------------------------------------------
 // multi-pass: !sized + common (e.g. forward_list — forward+common, no size)
-// -> zip_with_borrow with unbounded iota, zip_sentinel endpoint, no size
+// -> end is a sentinel, no size
 // --------------------------------------------------------------------------
 
 TEST(enumerate_mp, forward_list_lvalue_unsized_not_common)
@@ -205,9 +209,7 @@ TEST(enumerate_mp, forward_list_lvalue_unsized_not_common)
     EXPECT_TRUE((std::ranges::forward_range<decltype(ra)>));
     EXPECT_FALSE((std::ranges::bidirectional_range<decltype(ra)>));
     EXPECT_FALSE((std::ranges::sized_range<decltype(ra)>));
-    // forward_list is common, but iota is infinite → zip falls to "other cases"
-    // → zip_sentinel endpoint → not common
-    // enumerate cannot work around this, because forward_list is not sized
+    // forward_list is common, but the index of the end is unknown, because forward_list is not sized
     EXPECT_FALSE((std::ranges::common_range<decltype(ra)>));
 }
 
@@ -288,6 +290,112 @@ TEST(enumerate_mp, combine_with_elements_rvalue)
 }
 
 // --------------------------------------------------------------------------
+// difference type and iterator difference
+// --------------------------------------------------------------------------
+
+TEST(enumerate_mp, range_difference_t_is_underlying)
+{
+    std::list<std::string> l{"foo", "bar", "baz"};
+
+    auto ra1 = std::ref(strs) | radr::enumerate;
+    auto ra2 = std::ref(l) | radr::enumerate;
+
+    EXPECT_SAME_TYPE(std::ranges::range_difference_t<decltype(ra1)>,
+                     std::ranges::range_difference_t<std::vector<std::string>>);
+    EXPECT_SAME_TYPE(std::ranges::range_difference_t<decltype(ra2)>,
+                     std::ranges::range_difference_t<std::list<std::string>>);
+}
+
+TEST(enumerate_mp, iterator_difference_forward)
+{
+    // the difference is computed from the indexes, so it is available although forward_list's iterators have none
+    std::forward_list<std::string> fl{"foo", "bar", "baz"};
+    auto                           ra = std::ref(fl) | radr::enumerate;
+
+    using it_t  = radr::iterator_t<decltype(ra)>;
+    using cit_t = radr::const_iterator_t<decltype(ra)>;
+    EXPECT_TRUE((std::sized_sentinel_for<it_t, it_t>));
+    EXPECT_TRUE((std::sized_sentinel_for<cit_t, cit_t>));
+
+    auto b    = ra.begin();
+    auto last = std::ranges::next(b, 2);
+    EXPECT_EQ(last - b, 2);
+    EXPECT_EQ(b - last, -2);
+    EXPECT_EQ(b - b, 0);
+}
+
+TEST(enumerate_mp, iterator_difference_bidi)
+{
+    std::list<std::string> l{"foo", "bar", "baz"};
+    auto                   ra = std::ref(l) | radr::enumerate;
+
+    using it_t = radr::iterator_t<decltype(ra)>;
+    EXPECT_TRUE((std::sized_sentinel_for<it_t, it_t>));
+
+    EXPECT_EQ(ra.end() - ra.begin(), 3);
+    EXPECT_EQ(ra.begin() - ra.end(), -3);
+    EXPECT_EQ(std::ranges::size(ra), 3u);
+}
+
+// --------------------------------------------------------------------------
+// decrementing yields the correct index
+// --------------------------------------------------------------------------
+
+TEST(enumerate_mp, decrement_end_bidi_sized)
+{
+    // end is an iterator whose index is the size
+    std::list<std::string> l{"foo", "bar", "baz"};
+    auto                   ra = std::ref(l) | radr::enumerate;
+
+    auto it = std::ranges::prev(ra.end());
+    EXPECT_EQ(std::get<0>(*it), 2);
+    EXPECT_EQ(std::get<1>(*it), "baz");
+
+    --it;
+    EXPECT_EQ(std::get<0>(*it), 1);
+    EXPECT_EQ(std::get<1>(*it), "bar");
+}
+
+TEST(enumerate_mp, decrement_bidi_common_unsized)
+{
+    // the underlying range is common, but the index of its end is unknown → end is a sentinel
+    std::list<std::string> l{"foo", "bar", "baz"};
+    auto                   ra = radr::borrowing_rad{l.begin(), l.end(), l.cbegin(), l.cend()} | radr::enumerate;
+
+    EXPECT_RANGE_EQ(ra, comp);
+    radr::test::check_adaptor_concepts<decltype(ra)>({.cat = range_cat::bidi, .mut = true, .borrowed = true});
+
+    auto it = std::ranges::next(ra.begin(), ra.end());
+    --it;
+    EXPECT_EQ(std::get<0>(*it), 2);
+    EXPECT_EQ(std::get<1>(*it), "baz");
+}
+
+// --------------------------------------------------------------------------
+// std::default_sentinel_t is preserved
+// --------------------------------------------------------------------------
+
+TEST(enumerate_mp, default_sentinel)
+{
+    // radr::counted on non-RA iterators returns std::counted_iterator + std::default_sentinel_t
+    std::list<std::string> l{"foo", "bar", "baz"};
+    auto                   ra = radr::counted(l.begin(), 2) | radr::enumerate;
+
+    std::vector<std::tuple<ptrdiff_t, std::string>> const comp2{
+      {0, "foo"},
+      {1, "bar"}
+    };
+    EXPECT_RANGE_EQ(ra, comp2);
+    EXPECT_SAME_TYPE(radr::sentinel_t<decltype(ra)>, std::default_sentinel_t);
+    EXPECT_SAME_TYPE(radr::const_sentinel_t<decltype(ra)>, std::default_sentinel_t);
+    radr::test::check_adaptor_concepts<decltype(ra)>(
+      {.cat = range_cat::bidi, .sized = true, .mut = true, .borrowed = true});
+
+    EXPECT_EQ(std::ranges::size(ra), 2u);
+    EXPECT_TRUE(std::ranges::next(ra.begin(), 2) == ra.end());
+}
+
+// --------------------------------------------------------------------------
 // copyability
 // --------------------------------------------------------------------------
 
@@ -297,6 +405,33 @@ TEST(enumerate_mp, owning_rad_is_copyable)
     T cpy;
     {
         T own = std::vector<std::string>{"foo", "bar", "baz"} | radr::enumerate;
+        EXPECT_RANGE_EQ(own, comp);
+        cpy = own;
+    }
+    EXPECT_RANGE_EQ(cpy, comp);
+}
+
+TEST(enumerate_mp, owning_rad_is_copyable_bidi)
+{
+    // end is an iterator; rebinding must keep its index
+    using T = decltype(std::list<std::string>{"foo", "bar", "baz"} | radr::enumerate);
+    T cpy;
+    {
+        T own = std::list<std::string>{"foo", "bar", "baz"} | radr::enumerate;
+        EXPECT_RANGE_EQ(own, comp);
+        cpy = own;
+    }
+    EXPECT_RANGE_EQ(cpy, comp);
+    EXPECT_EQ(std::get<0>(*std::ranges::prev(cpy.end())), 2);
+}
+
+TEST(enumerate_mp, owning_rad_is_copyable_forward)
+{
+    // end is a sentinel
+    using T = decltype(std::forward_list<std::string>{"foo", "bar", "baz"} | radr::enumerate);
+    T cpy;
+    {
+        T own = std::forward_list<std::string>{"foo", "bar", "baz"} | radr::enumerate;
         EXPECT_RANGE_EQ(own, comp);
         cpy = own;
     }

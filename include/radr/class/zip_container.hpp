@@ -34,7 +34,7 @@
  *  policies:   zip_policy_tuple, zip_policy_transform
  *  class:      zip_container
  *  factory:    zip
- *  adaptors:   zip_with, enumerate, adjacent, pairwise
+ *  adaptors:   zip_with, adjacent, pairwise
  *
  * And also for the _transform variants:
  *  factory:    zip_transform
@@ -53,7 +53,7 @@ namespace radr
 /*!\brief Dereference policy of the zip machinery yielding a std::tuple of references.
  * \details
  *
- * This is the policy behind radr::zip, radr::zip_with, radr::adjacent and radr::enumerate, and it is the
+ * This is the policy behind radr::zip, radr::zip_with and radr::adjacent, and it is the
  * policy of radr::zip_rng.
  *
  * The std::tuple value_type restricts instantiations to C++23.
@@ -152,15 +152,11 @@ enum class zip_iterator_kind
 {
     container, //!< used by zip_rng / zip factory (owning container); no rebind because always at "source" of pipe
     adaptor,   //!< used by zip_with adaptor; rebinds first (only range that can be owning)
-    enumerate, //!< used by enumerate adaptor; rebinds second (because that's the underlying range in enumerate)
     adjacent   //!< used by adjacent adaptor; rebinds first, re-derives the rest (all point into the same range)
 };
 
 template <typename... Args>
 class zip_sentinel;
-
-template <typename UIt, typename USen>
-class enumerate_sentinel;
 
 template <typename UIt, typename USen>
 class adjacent_sentinel;
@@ -186,9 +182,6 @@ class zip_iterator
     friend class zip_sentinel;
 
     template <typename UIt2, typename USen2>
-    friend class enumerate_sentinel;
-
-    template <typename UIt2, typename USen2>
     friend class adjacent_sentinel;
 
     // this overload is only injected for the adaptors, not the container
@@ -212,20 +205,14 @@ class zip_iterator
         }
         else
         {
-            // enumerate switches out the 1st elem not the 0th elem (because that's the number)
-            // NOTE: not `static constexpr`, because that is C++23-only inside a constexpr function
-            constexpr size_t elem_i = (kind == zip_iterator_kind::enumerate) ? 1 : 0;
-            std::get<elem_i>(it.current) =
-              tag_invoke(custom::rebind_iterator_tag{}, std::get<elem_i>(it.current), container_old, container_new);
+            std::get<0>(it.current) =
+              tag_invoke(custom::rebind_iterator_tag{}, std::get<0>(it.current), container_old, container_new);
         }
         return it;
     }
 
     auto & get_element_for_compare() const
     {
-        /* enumerate: only compare the 0-th element (the counter!) */
-        if constexpr (kind == zip_iterator_kind::enumerate)
-            return std::get<0>(current);
         /* adjacent
          * all N iterators move in lockstep, so it suffices to compare one of them
          *
@@ -238,7 +225,7 @@ class zip_iterator
          * to decrement the first entries).
          * In this case, we need to compare the last element.
          */
-        else if constexpr (kind == zip_iterator_kind::adjacent)
+        if constexpr (kind == zip_iterator_kind::adjacent)
         {
             if constexpr (is_bidi)
                 return std::get<0>(current);
@@ -528,7 +515,7 @@ constexpr auto make_zip_it_with(ZipPolicy policy, UIt... uit)
 
 /*!\brief Sentinel type for zip_iterator_kind::adaptor and zip_iterator_kind::container.
  * \details Used by the zip_with adaptor and by radr::zip_container, in both cases only when the end cannot be
- * deduced in o(1). enumerate and adjacent have their own sentinels.
+ * deduced in o(1). adjacent has its own sentinel.
  */
 template <typename... UIt, typename... USen>
 class zip_sentinel<std::tuple<UIt...>, std::tuple<USen...>>
